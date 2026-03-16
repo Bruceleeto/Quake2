@@ -235,11 +235,11 @@ void HandleInput(void) {
         if (state->rtrig > 64)
             button_state |= (1 << 0);
 
-        // L Trigger: jump (alt)
+        // L Trigger: jump
         if (state->ltrig > 64)
             button_state |= (1 << 1);
 
-        // Edge detect triggers as mouse/key events
+        // Edge detect triggers
         for (int i = 0; i < 2; i++) {
             if ((button_state & (1 << i)) && !(_old_button_state & (1 << i)))
                 Quake2_SendKey(i == 0 ? K_MOUSE1 : K_SPACE, true);

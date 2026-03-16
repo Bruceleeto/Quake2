@@ -21,12 +21,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "gl_local.h"
 #include <malloc.h>
+
+/* Direct filesystem access for streamed BSP loading */
+extern int FS_FOpenFile(char *filename, FILE **file);
+extern void FS_Read(void *buffer, int len, FILE *f);
 model_t	*loadmodel;
 int		modfilelen;
 
 void Mod_LoadSpriteModel (model_t *mod, void *buffer);
-void Mod_LoadBrushModel (model_t *mod, void *buffer);
 void Mod_LoadAliasModel (model_t *mod, void *buffer);
+static void Mod_LoadBrushModel_Streamed(model_t *mod, FILE *f);
 model_t *Mod_LoadModel (model_t *mod, qboolean crash);
 
 byte	mod_novis[MAX_MAP_LEAFS/8];
@@ -470,77 +474,68 @@ model_t *Mod_ForName (char *name, qboolean crash)
    }
    
    strcpy (mod->name, name);
-   
-   //
-   // load the file
-   //
-   modfilelen = ri.FS_LoadFile (mod->name, (void **)&buf);
-   if (!buf)
-   {
-   	if (crash)
-   		ri.Sys_Error (ERR_DROP, "Mod_NumForName: %s not found", mod->name);
-   	memset (mod->name, 0, sizeof(mod->name));
-   	return NULL;
-   }
-   
    loadmodel = mod;
 
    //
-   // fill it in
+   // BSP files are streamed lump-by-lump from disk to avoid holding
+   // the entire raw file in memory alongside the hunk (~7 MB saved).
+   // MD2/sprite files are small enough to load fully.
    //
-   // call the apropriate loader
-   
-   unsigned header_id = LittleLong(*(unsigned *)buf);
-   
-   switch (header_id)
+   if (strstr(mod->name, ".bsp"))
    {
-	case IDALIASHEADER:
-    loadmodel->extradata = Hunk_Begin(modfilelen);
-    if (!loadmodel->extradata) {
-        ri.Sys_Error(ERR_DROP, "Hunk_Begin failed for MD2!");
-    }
-    Mod_LoadAliasModel(mod, buf);
-    break;
-   	
-   case IDSPRITEHEADER:
-    loadmodel->extradata = Hunk_Begin (2048);  // Was 65536   not tested.
-	Mod_LoadSpriteModel (mod, buf);
-   	break;
-   
-   case IDBSPHEADER:
+   	FILE *bsp_f;
+   	int bsp_size = GetBSPSize(mod->name);
+   	FS_FOpenFile(mod->name, &bsp_f);
+   	if (!bsp_f)
    	{
-   		int bsp_size = GetBSPSize(mod->name);
-   		// Free the file buffer FIRST to reduce peak memory,
-   		// then re-load into the hunk's address space.
-   		ri.FS_FreeFile (buf);
-   		buf = NULL;
-
-   		loadmodel->extradata = Hunk_Begin (bsp_size);
-   		if (!loadmodel->extradata) {
-   			ri.Sys_Error (ERR_DROP, "Hunk_Begin failed for BSP!");
-   		}
-
-   		// Re-load BSP directly — file buffer lives inside the hunk temporarily
-   		byte *bsp_buf;
-   		int bsp_len = ri.FS_LoadFile (mod->name, (void **)&bsp_buf);
-   		if (!bsp_buf) {
-   			ri.Sys_Error (ERR_DROP, "Mod_ForName: couldn't re-load %s", mod->name);
-   		}
-   		Mod_LoadBrushModel (mod, bsp_buf);
-   		ri.FS_FreeFile (bsp_buf);
+   		if (crash)
+   			ri.Sys_Error (ERR_DROP, "Mod_NumForName: %s not found", mod->name);
+   		memset (mod->name, 0, sizeof(mod->name));
+   		return NULL;
    	}
-   	break;
+   	loadmodel->extradata = Hunk_Begin(bsp_size);
+   	if (!loadmodel->extradata)
+   		ri.Sys_Error (ERR_DROP, "Hunk_Begin failed for BSP!");
+   	Mod_LoadBrushModel_Streamed(mod, bsp_f);
+   	fclose(bsp_f);
+   }
+   else
+   {
+   	modfilelen = ri.FS_LoadFile (mod->name, (void **)&buf);
+   	if (!buf)
+   	{
+   		if (crash)
+   			ri.Sys_Error (ERR_DROP, "Mod_NumForName: %s not found", mod->name);
+   		memset (mod->name, 0, sizeof(mod->name));
+   		return NULL;
+   	}
 
-   default:
-   	ri.Sys_Error (ERR_DROP,"Mod_NumForName: unknown fileid for %s", mod->name);
-   	break;
+   	unsigned header_id = LittleLong(*(unsigned *)buf);
+
+   	switch (header_id)
+   	{
+   	case IDALIASHEADER:
+   		loadmodel->extradata = Hunk_Begin(modfilelen);
+   		if (!loadmodel->extradata)
+   			ri.Sys_Error(ERR_DROP, "Hunk_Begin failed for MD2!");
+   		Mod_LoadAliasModel(mod, buf);
+   		break;
+
+   	case IDSPRITEHEADER:
+   		loadmodel->extradata = Hunk_Begin(2048);
+   		Mod_LoadSpriteModel(mod, buf);
+   		break;
+
+   	default:
+   		ri.Sys_Error (ERR_DROP, "Mod_NumForName: unknown fileid for %s", mod->name);
+   		break;
+   	}
+
+   	ri.FS_FreeFile (buf);
    }
 
    loadmodel->extradatasize = Hunk_End ();
 
-   if (buf)
-   	ri.FS_FreeFile (buf);
-   
    malloc_stats();
    return mod;
 }
@@ -1114,51 +1109,164 @@ void Mod_LoadPlanes (lump_t *l)
 
 /*
 =================
-Mod_LoadBrushModel
+Mod_ReadLump
+
+Read a single lump from disk into a malloc'd temp buffer.
+Caller must free() the returned pointer.
 =================
 */
-void Mod_LoadBrushModel (model_t *mod, void *buffer)
+static void *Mod_ReadLump(FILE *f, lump_t *l)
+{
+	void *buf;
+
+	if (!l->filelen)
+		return NULL;
+
+	buf = malloc(l->filelen);
+	if (!buf)
+		ri.Sys_Error(ERR_DROP, "Mod_ReadLump: out of memory (%d bytes)", l->filelen);
+
+	fseek(f, l->fileofs, SEEK_SET);
+	FS_Read(buf, l->filelen, f);
+	return buf;
+}
+
+/*
+=================
+Mod_LoadBrushModel_Streamed
+
+Load BSP lump-by-lump from an open file handle, avoiding the need
+to hold the entire raw BSP file in memory alongside the hunk.
+Peak memory drops from (hunk + full file) to (hunk + largest conversion lump).
+=================
+*/
+static void Mod_LoadBrushModel_Streamed(model_t *mod, FILE *f)
 {
 	int			i;
-	dheader_t	*header;
-	mmodel_t 	*bm;
-	
+	dheader_t	header;
+	mmodel_t	*bm;
+	void		*temp;
+
 	loadmodel->type = mod_brush;
 	if (loadmodel != mod_known)
-		ri.Sys_Error (ERR_DROP, "Loaded a brush model after the world");
+		ri.Sys_Error(ERR_DROP, "Loaded a brush model after the world");
 
-	header = (dheader_t *)buffer;
+	/* Read and byteswap the BSP header */
+	fseek(f, 0, SEEK_SET);
+	FS_Read(&header, sizeof(header), f);
 
-	i = LittleLong (header->version);
+	i = LittleLong(header.version);
 	if (i != BSPVERSION)
-		ri.Sys_Error (ERR_DROP, "Mod_LoadBrushModel: %s has wrong version number (%i should be %i)", mod->name, i, BSPVERSION);
+		ri.Sys_Error(ERR_DROP, "Mod_LoadBrushModel: %s has wrong version number (%i should be %i)",
+		             mod->name, i, BSPVERSION);
 
-// swap all the lumps
-	mod_base = (byte *)header;
+	for (i = 0; i < (int)(sizeof(dheader_t) / 4); i++)
+		((int *)&header)[i] = LittleLong(((int *)&header)[i]);
 
-	for (i=0 ; i<sizeof(dheader_t)/4 ; i++)
-		((int *)header)[i] = LittleLong ( ((int *)header)[i]);
+	/*
+	 * Stream each lump from disk.  For small conversion lumps, we malloc
+	 * a temp buffer, set mod_base so the existing Mod_Load* function can
+	 * read from it via (mod_base + l->fileofs), then free the temp.
+	 * For the two largest lumps (lighting, visibility) we read directly
+	 * into Hunk_Alloc'd memory — no temp buffer needed.
+	 */
 
-// load into heap
-	
-	Mod_LoadVertexes (&header->lumps[LUMP_VERTEXES]);
-	Mod_LoadEdges (&header->lumps[LUMP_EDGES]);
-	Mod_LoadSurfedges (&header->lumps[LUMP_SURFEDGES]);
-	Mod_LoadLighting (&header->lumps[LUMP_LIGHTING]);
-	Mod_LoadPlanes (&header->lumps[LUMP_PLANES]);
-	Mod_LoadTexinfo (&header->lumps[LUMP_TEXINFO]);
-	Mod_LoadFaces (&header->lumps[LUMP_FACES]);
-	Mod_LoadMarksurfaces (&header->lumps[LUMP_LEAFFACES]);
-	Mod_LoadVisibility (&header->lumps[LUMP_VISIBILITY]);
-	Mod_LoadLeafs (&header->lumps[LUMP_LEAFS]);
-	Mod_LoadNodes (&header->lumps[LUMP_NODES]);
-	Mod_LoadSubmodels (&header->lumps[LUMP_MODELS]);
-	mod->numframes = 2;		// regular and alternate animation
-	
-//
-// set up the submodels
-//
-	for (i=0 ; i<mod->numsubmodels ; i++)
+	/* --- conversion lumps: temp malloc per lump --- */
+
+	/* vertexes */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_VERTEXES]);
+	mod_base = (byte *)temp - header.lumps[LUMP_VERTEXES].fileofs;
+	Mod_LoadVertexes(&header.lumps[LUMP_VERTEXES]);
+	free(temp);
+
+	/* edges */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_EDGES]);
+	mod_base = (byte *)temp - header.lumps[LUMP_EDGES].fileofs;
+	Mod_LoadEdges(&header.lumps[LUMP_EDGES]);
+	free(temp);
+
+	/* surfedges */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_SURFEDGES]);
+	mod_base = (byte *)temp - header.lumps[LUMP_SURFEDGES].fileofs;
+	Mod_LoadSurfedges(&header.lumps[LUMP_SURFEDGES]);
+	free(temp);
+
+	/* --- lighting: read directly into hunk (no temp buffer) --- */
+	{
+		lump_t *l = &header.lumps[LUMP_LIGHTING];
+		printf("LIGHTMAP DATA: %d bytes (%.2f MB)\n", l->filelen, l->filelen / (1024.0f * 1024.0f));
+		if (l->filelen) {
+			loadmodel->lightdata = Hunk_Alloc(l->filelen);
+			fseek(f, l->fileofs, SEEK_SET);
+			FS_Read(loadmodel->lightdata, l->filelen, f);
+		} else {
+			loadmodel->lightdata = NULL;
+		}
+	}
+
+	/* planes */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_PLANES]);
+	mod_base = (byte *)temp - header.lumps[LUMP_PLANES].fileofs;
+	Mod_LoadPlanes(&header.lumps[LUMP_PLANES]);
+	free(temp);
+
+	/* texinfo */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_TEXINFO]);
+	mod_base = (byte *)temp - header.lumps[LUMP_TEXINFO].fileofs;
+	Mod_LoadTexinfo(&header.lumps[LUMP_TEXINFO]);
+	free(temp);
+
+	/* faces */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_FACES]);
+	mod_base = (byte *)temp - header.lumps[LUMP_FACES].fileofs;
+	Mod_LoadFaces(&header.lumps[LUMP_FACES]);
+	free(temp);
+
+	/* leaffaces (marksurfaces) */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_LEAFFACES]);
+	mod_base = (byte *)temp - header.lumps[LUMP_LEAFFACES].fileofs;
+	Mod_LoadMarksurfaces(&header.lumps[LUMP_LEAFFACES]);
+	free(temp);
+
+	/* --- visibility: read directly into hunk (no temp buffer) --- */
+	{
+		lump_t *l = &header.lumps[LUMP_VISIBILITY];
+		if (l->filelen) {
+			loadmodel->vis = Hunk_Alloc(l->filelen);
+			fseek(f, l->fileofs, SEEK_SET);
+			FS_Read(loadmodel->vis, l->filelen, f);
+			loadmodel->vis->numclusters = LittleLong(loadmodel->vis->numclusters);
+			for (i = 0; i < loadmodel->vis->numclusters; i++) {
+				loadmodel->vis->bitofs[i][0] = LittleLong(loadmodel->vis->bitofs[i][0]);
+				loadmodel->vis->bitofs[i][1] = LittleLong(loadmodel->vis->bitofs[i][1]);
+			}
+		} else {
+			loadmodel->vis = NULL;
+		}
+	}
+
+	/* leafs */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_LEAFS]);
+	mod_base = (byte *)temp - header.lumps[LUMP_LEAFS].fileofs;
+	Mod_LoadLeafs(&header.lumps[LUMP_LEAFS]);
+	free(temp);
+
+	/* nodes */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_NODES]);
+	mod_base = (byte *)temp - header.lumps[LUMP_NODES].fileofs;
+	Mod_LoadNodes(&header.lumps[LUMP_NODES]);
+	free(temp);
+
+	/* submodels */
+	temp = Mod_ReadLump(f, &header.lumps[LUMP_MODELS]);
+	mod_base = (byte *)temp - header.lumps[LUMP_MODELS].fileofs;
+	Mod_LoadSubmodels(&header.lumps[LUMP_MODELS]);
+	free(temp);
+
+	mod->numframes = 2;		/* regular and alternate animation */
+
+	/* set up the submodels */
+	for (i = 0; i < mod->numsubmodels; i++)
 	{
 		model_t	*starmod;
 
@@ -1166,23 +1274,25 @@ void Mod_LoadBrushModel (model_t *mod, void *buffer)
 		starmod = &mod_inline[i];
 
 		*starmod = *loadmodel;
-		
+
 		starmod->firstmodelsurface = bm->firstface;
 		starmod->nummodelsurfaces = bm->numfaces;
 		starmod->firstnode = bm->headnode;
 		if (starmod->firstnode >= loadmodel->numnodes)
-			ri.Sys_Error (ERR_DROP, "Inline model %i has bad firstnode", i);
+			ri.Sys_Error(ERR_DROP, "Inline model %i has bad firstnode", i);
 
-		VectorCopy (bm->maxs, starmod->maxs);
-		VectorCopy (bm->mins, starmod->mins);
+		VectorCopy(bm->maxs, starmod->maxs);
+		VectorCopy(bm->mins, starmod->mins);
 		starmod->radius = bm->radius;
-	
+
 		if (i == 0)
 			*loadmodel = *starmod;
 
 		starmod->numleafs = bm->visleafs;
 	}
 }
+
+/* Mod_LoadBrushModel removed — replaced by Mod_LoadBrushModel_Streamed */
 
 /*
 ==============================================================================
