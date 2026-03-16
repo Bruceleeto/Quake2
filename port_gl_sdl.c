@@ -18,6 +18,7 @@ static int frame_time_total = 0;
 static int last_report = 0;
 static maple_device_t *kbd_dev = NULL;
 static kbd_state_t *kbd_state = NULL;
+static uint8_t old_kbd_modifiers = 0;
 
 KOS_INIT_FLAGS(INIT_DEFAULT);
 int _old_button_state = 0;
@@ -35,6 +36,108 @@ void InitKeyboard(void) {
         kbd_state = maple_dev_status(kbd_dev);
     } else {
         printf("No keyboard detected\n");
+    }
+}
+
+static int kos_to_quake2_key(int key) {
+    if (key >= KBD_KEY_A && key <= KBD_KEY_Z)
+        return 'a' + (key - KBD_KEY_A);
+
+    if (key >= KBD_KEY_1 && key <= KBD_KEY_9)
+        return '1' + (key - KBD_KEY_1);
+
+    if (key == KBD_KEY_0) return '0';
+
+    switch (key) {
+        case KBD_KEY_ENTER:     return K_ENTER;
+        case KBD_KEY_ESCAPE:    return K_ESCAPE;
+        case KBD_KEY_BACKSPACE: return K_BACKSPACE;
+        case KBD_KEY_TAB:       return K_TAB;
+        case KBD_KEY_SPACE:     return K_SPACE;
+        case KBD_KEY_MINUS:     return '-';
+        case KBD_KEY_PLUS:      return '=';
+        case KBD_KEY_LBRACKET:  return '[';
+        case KBD_KEY_RBRACKET:  return ']';
+        case KBD_KEY_BACKSLASH: return '\\';
+        case KBD_KEY_SEMICOLON: return ';';
+        case KBD_KEY_QUOTE:     return '\'';
+        case KBD_KEY_TILDE:     return '`';
+        case KBD_KEY_COMMA:     return ',';
+        case KBD_KEY_PERIOD:    return '.';
+        case KBD_KEY_SLASH:     return '/';
+        case KBD_KEY_F1:        return K_F1;
+        case KBD_KEY_F2:        return K_F2;
+        case KBD_KEY_F3:        return K_F3;
+        case KBD_KEY_F4:        return K_F4;
+        case KBD_KEY_F5:        return K_F5;
+        case KBD_KEY_F6:        return K_F6;
+        case KBD_KEY_F7:        return K_F7;
+        case KBD_KEY_F8:        return K_F8;
+        case KBD_KEY_F9:        return K_F9;
+        case KBD_KEY_F10:       return K_F10;
+        case KBD_KEY_F11:       return K_F11;
+        case KBD_KEY_F12:       return K_F12;
+        case KBD_KEY_INSERT:    return K_INS;
+        case KBD_KEY_DEL:       return K_DEL;
+        case KBD_KEY_HOME:      return K_HOME;
+        case KBD_KEY_END:       return K_END;
+        case KBD_KEY_PGUP:      return K_PGUP;
+        case KBD_KEY_PGDOWN:    return K_PGDN;
+        case KBD_KEY_UP:        return K_UPARROW;
+        case KBD_KEY_DOWN:      return K_DOWNARROW;
+        case KBD_KEY_LEFT:      return K_LEFTARROW;
+        case KBD_KEY_RIGHT:     return K_RIGHTARROW;
+        case KBD_KEY_PAD_DIVIDE:   return K_KP_SLASH;
+        case KBD_KEY_PAD_MULTIPLY: return '*';
+        case KBD_KEY_PAD_MINUS:    return K_KP_MINUS;
+        case KBD_KEY_PAD_PLUS:     return K_KP_PLUS;
+        case KBD_KEY_PAD_ENTER:    return K_KP_ENTER;
+        case KBD_KEY_PAD_1:        return K_KP_END;
+        case KBD_KEY_PAD_2:        return K_KP_DOWNARROW;
+        case KBD_KEY_PAD_3:        return K_KP_PGDN;
+        case KBD_KEY_PAD_4:        return K_KP_LEFTARROW;
+        case KBD_KEY_PAD_5:        return K_KP_5;
+        case KBD_KEY_PAD_6:        return K_KP_RIGHTARROW;
+        case KBD_KEY_PAD_7:        return K_KP_HOME;
+        case KBD_KEY_PAD_8:        return K_KP_UPARROW;
+        case KBD_KEY_PAD_9:        return K_KP_PGUP;
+        case KBD_KEY_PAD_0:        return K_KP_INS;
+        case KBD_KEY_PAD_PERIOD:   return K_KP_DEL;
+        case KBD_KEY_PAUSE:        return K_PAUSE;
+        default: return 0;
+    }
+}
+
+void HandleKeyboard(void) {
+    maple_device_t *dev = maple_enum_type(0, MAPLE_FUNC_KEYBOARD);
+    if (!dev) return;
+
+    kbd_state_t *state = kbd_get_state(dev);
+    if (!state) return;
+
+    // Modifier keys (shift, ctrl, alt)
+    uint8_t mods = state->cond.modifiers.raw;
+
+    if ((mods & KBD_MOD_SHIFT) != (old_kbd_modifiers & KBD_MOD_SHIFT))
+        Quake2_SendKey(K_SHIFT, (mods & KBD_MOD_SHIFT) ? true : false);
+
+    if ((mods & KBD_MOD_CTRL) != (old_kbd_modifiers & KBD_MOD_CTRL))
+        Quake2_SendKey(K_CTRL, (mods & KBD_MOD_CTRL) ? true : false);
+
+    if ((mods & KBD_MOD_ALT) != (old_kbd_modifiers & KBD_MOD_ALT))
+        Quake2_SendKey(K_ALT, (mods & KBD_MOD_ALT) ? true : false);
+
+    old_kbd_modifiers = mods;
+
+    // Regular keys — only send on transitions
+    for (int i = KBD_KEY_A; i <= KBD_KEY_S3; i++) {
+        int q2key = kos_to_quake2_key(i);
+        if (!q2key) continue;
+
+        if (state->key_states[i].value == KEY_STATE_CHANGED_DOWN)
+            Quake2_SendKey(q2key, true);
+        else if (state->key_states[i].value == KEY_STATE_CHANGED_UP)
+            Quake2_SendKey(q2key, false);
     }
 }
 
@@ -186,14 +289,14 @@ int main(int argc, char **argv) {
 
     int time, oldtime, newtime;
     Quake2_Init(argc, argv);
-
-
+    InitKeyboard();
 
     oldtime = QG_Milliseconds();
     last_report = oldtime;
     
     while (1) {
         HandleInput();
+        HandleKeyboard();
         
         do {
             newtime = QG_Milliseconds();
