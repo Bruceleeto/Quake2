@@ -156,8 +156,6 @@ void SV_CheckForSavegame (void)
 	}
 }
 
-	 extern void Hunk_FreeAll(void);
-
 /*
 ================
 SV_SpawnServer
@@ -171,8 +169,6 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 {
 	int			i;
 	unsigned	checksum;
-
-    Hunk_FreeAll();
 
 	if (attractloop)
 		Cvar_Set ("paused", "0");
