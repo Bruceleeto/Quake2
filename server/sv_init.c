@@ -165,10 +165,14 @@ clients along with it.
 
 ================
 */
+extern void Hunk_FreeAll(void);
+
 void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate, qboolean attractloop, qboolean loadgame)
 {
 	int			i;
 	unsigned	checksum;
+
+	Hunk_FreeAll();
 
 	if (attractloop)
 		Cvar_Set ("paused", "0");

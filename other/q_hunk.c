@@ -37,9 +37,10 @@ void *Hunk_Begin(int maxsize)
     hunk_peak = 0;
 
     membase = malloc(maxsize);
-    
+
     if (!membase) {
-        Sys_Error("Hunk_Begin: Failed to allocate %d bytes", maxsize);
+        Com_Error(ERR_DROP, "Hunk_Begin: failed to allocate %.1fMB",
+                  maxsize/(1024.0f*1024.0f));
         return NULL;
     }
 

@@ -580,8 +580,8 @@ void SCR_BeginLoadingPlaque (void)
 		return;
 	if (cls.state == ca_disconnected)
 		return;	// if at console, don't bring up the plaque
-	if (cls.key_dest == key_console)
-		return;
+	// NOTE: don't skip for key_console — Hunk_FreeAll needs screen disabled
+	// so the renderer doesn't use freed model data
 	if (cl.cinematictime > 0)
 		scr_draw_loading = 2;	// clear to balack first
 	else

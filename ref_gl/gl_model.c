@@ -510,11 +510,24 @@ model_t *Mod_ForName (char *name, qboolean crash)
    case IDBSPHEADER:
    	{
    		int bsp_size = GetBSPSize(mod->name);
+   		// Free the file buffer FIRST to reduce peak memory,
+   		// then re-load into the hunk's address space.
+   		ri.FS_FreeFile (buf);
+   		buf = NULL;
+
    		loadmodel->extradata = Hunk_Begin (bsp_size);
    		if (!loadmodel->extradata) {
    			ri.Sys_Error (ERR_DROP, "Hunk_Begin failed for BSP!");
    		}
-   		Mod_LoadBrushModel (mod, buf);
+
+   		// Re-load BSP directly — file buffer lives inside the hunk temporarily
+   		byte *bsp_buf;
+   		int bsp_len = ri.FS_LoadFile (mod->name, (void **)&bsp_buf);
+   		if (!bsp_buf) {
+   			ri.Sys_Error (ERR_DROP, "Mod_ForName: couldn't re-load %s", mod->name);
+   		}
+   		Mod_LoadBrushModel (mod, bsp_buf);
+   		ri.FS_FreeFile (bsp_buf);
    	}
    	break;
 
@@ -525,7 +538,8 @@ model_t *Mod_ForName (char *name, qboolean crash)
 
    loadmodel->extradatasize = Hunk_End ();
 
-   ri.FS_FreeFile (buf);
+   if (buf)
+   	ri.FS_FreeFile (buf);
    
    malloc_stats();
    return mod;
