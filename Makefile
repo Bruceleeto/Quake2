@@ -7,7 +7,7 @@ endif
 BUILDDIR = build_dreamcast
 
 CC = kos-cc
-CFLAGS = -std=gnu23 -O3 -fipa-pta -fno-omit-frame-pointer -fbuiltin -ffast-math -ffp-contract=fast -mfsrra -mfsca -ffunction-sections -fdata-sections -flto -funroll-loops -DNDEBUG -Dstricmp=strcasecmp -Wno-missing-braces -Wno-unused-variable -I$(KOS_BASE)/utils
+CFLAGS = -std=gnu23 -Os -fipa-pta -fno-omit-frame-pointer -fbuiltin -ffast-math -ffp-contract=fast -mfsrra -mfsca -ffunction-sections -fdata-sections -flto -funroll-loops -DNDEBUG -Dstricmp=strcasecmp -Wno-missing-braces -Wno-unused-variable -I$(KOS_BASE)/utils
 CFLAGS_O3 = -std=gnu23 -O3 -fipa-pta -fno-omit-frame-pointer -fbuiltin -ffast-math -ffp-contract=fast -mfsrra -mfsca -ffunction-sections -fdata-sections -flto -funroll-loops -DNDEBUG -Dstricmp=strcasecmp -Wno-missing-braces -Wno-unused-variable -I$(KOS_BASE)/utils
 CFLAGS_GL = -std=gnu23 -O3 -fipa-pta -fno-omit-frame-pointer -fbuiltin -ffast-math -ffp-contract=fast -mfsrra -mfsca -ffunction-sections -fdata-sections -flto -funroll-loops -DNDEBUG -Dstricmp=strcasecmp -Wno-missing-braces -Wno-unused-variable -I$(KOS_BASE)/utils
 CFLAGS_GL_RMAIN = -std=gnu23 -O3 -fipa-pta -fno-omit-frame-pointer -fbuiltin -ffast-math -ffp-contract=fast -mfsrra -mfsca -ffunction-sections -fdata-sections -flto -funroll-loops -DNDEBUG -Dstricmp=strcasecmp -Wno-missing-braces -Wno-unused-variable -I$(KOS_BASE)/utils
@@ -222,8 +222,16 @@ $(BUILDDIR)/port_platform_unix.o: port_platform_unix.c
 $(BUILDDIR)/game/q_shared.o: game/q_shared.c
 	$(DO_CC_O3)
 
+# GCC 14 SH4 ICE at -Os
+$(BUILDDIR)/game/g_turret.o: game/g_turret.c
+	$(DO_CC_O3)
+
 $(BUILDDIR)/game/%.o: game/%.c
 	$(DO_CC)
+
+# pl_mpeg single-header lib breaks at -Os with LTO
+$(BUILDDIR)/client/mpeg.o: client/mpeg.c
+	$(DO_CC_O3)
 
 # GL objects use -Os except gl_rmain.c
 $(BUILDDIR)/ref_gl/gl_rmain.o: ref_gl/gl_rmain.c
